@@ -53,11 +53,13 @@ label.opt{display:flex;gap:10px;align-items:center;min-height:42px}
 .days7{display:flex;flex-wrap:wrap;gap:6px}
 .days7 button{padding:6px 12px}
 .days7 button.on{background:var(--btn);border-color:var(--btn);color:var(--btnink)}
+#warn{position:sticky;top:0;z-index:5;background:var(--card);color:var(--ink);border-bottom:3px solid var(--btn);padding:10px 16px;text-align:center}
 .pre{white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
 <header><i>A year through the whole Bible</i><b>The Beholding Plan</b></header>
+<div id="warn" role="alert" hidden></div>
 <main id="main"></main>
 <nav id="nav"><a href="#today">Today</a><a href="#journal">Journal</a><a href="#year">Year</a><a href="#settings">Settings</a></nav>
 <script>
@@ -74,10 +76,55 @@ const MAG='<svg class="mag" viewBox="0 0 24 24" role="img" aria-label="Behold da
 
 /* ---------- storage ---------- */
 const KEY='beholding-plan-v1';
-const blank=()=>({settings:{version:'ESV',mode:'plan',weekdays:[],theme:'auto'},done:{},journal:[],draft:null});
-let S=blank(),saveOk=true;
-try{const raw=localStorage.getItem(KEY);if(raw){const x=JSON.parse(raw);S=Object.assign(blank(),x);S.settings=Object.assign(blank().settings,x.settings)}localStorage.setItem(KEY,JSON.stringify(S))}catch(e){saveOk=false}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S));saveOk=true}catch(e){saveOk=false}}
+const blank=()=>({settings:{version:'ESV',mode:'plan',weekdays:[],theme:'auto'},done:{},journal:[],draft:null,edits:{}});
+let S=blank(),saveOk=true,locked=false;
+const isObj=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
+const three=a=>[0,1,2].map(i=>String((Array.isArray(a)&&a[i])||''));
+/* Turns stored text into app data. Throws if it cannot be trusted. */
+function decode(raw){
+ const x=JSON.parse(raw);
+ if(!isObj(x)||!Array.isArray(x.journal)||!x.journal.every(e=>isObj(e)&&Array.isArray(e.text)&&/^\d{4}-\d\d-\d\d$/.test(e.date))||(x.done!=null&&!isObj(x.done)))throw new Error('bad data');
+ const d=Object.assign(blank(),x);
+ d.settings=Object.assign(blank().settings,x.settings);
+ if(d.settings.mode!=='plan')d.settings.mode='both';
+ if(!Array.isArray(d.settings.weekdays))d.settings.weekdays=[];
+ d.done=d.done||{};
+ d.edits=isObj(d.edits)?d.edits:{};
+ const dr=d.draft;
+ if(dr&&/^\d{4}-\d\d-\d\d$/.test(dr.date)){
+  const t=dr.t==='n'?'n':'o',old=Array.isArray(dr.text);
+  d.draft={date:dr.date,t,text:{o:three(old?(t==='o'?dr.text:[]):dr.text&&dr.text.o),n:three(old?(t==='n'?dr.text:[]):dr.text&&dr.text.n)}};
+ }else d.draft=null;
+ return d;
+}
+function showWarn(){
+ const w=document.getElementById('warn');
+ w.hidden=saveOk;
+ w.textContent=saveOk?'':locked?'Your saved data could not be read. Nothing new is being saved, so the old data is left as it is. Close and reopen the app to try again.':'Not saving. What you do now will be lost when you close the app.';
+}
+function save(){
+ if(!locked){try{localStorage.setItem(KEY,JSON.stringify(S));saveOk=true}catch(e){saveOk=false}}
+ showWarn();
+}
+function load(){
+ let raw=null;
+ try{raw=localStorage.getItem(KEY)}catch(e){saveOk=false;showWarn();return}
+ if(raw!==null){
+  try{S=decode(raw)}catch(e){
+   /* Never write over data that could not be read: copy it aside first. */
+   let copied=false;
+   try{localStorage.setItem(KEY+'-damaged-'+Date.now(),raw);copied=true}catch(err){}
+   if(!(copied&&confirm('Your saved data could not be read. A copy of it has been kept. Start fresh?'))){locked=true;saveOk=false}
+   S=blank();
+  }
+ }
+ save();
+}
+/* Picks up changes made by another tab of the app. */
+function refresh(){
+ if(locked)return false;
+ try{const raw=localStorage.getItem(KEY);if(raw===null||raw===JSON.stringify(S))return false;S=decode(raw);return true}catch(e){return false}
+}
 
 /* ---------- helpers ---------- */
 const $=s=>document.querySelector(s);
@@ -91,16 +138,15 @@ function part([k,a,b],forLink){const [name,total]=BOOKS[k];if(total===1)return f
 const refText=list=>list.map(p=>part(p)).join('; ');
 const url=list=>'https://www.biblegateway.com/passage/?search='+encodeURIComponent(list.map(p=>part(p,true)).join('; '))+'&version='+S.settings.version;
 const startsBook=list=>list.some(p=>p[1]===1);
-function isBehold(d){const p=planFor(d);if(!p)return false;const s=S.settings,mine=s.weekdays.includes(d.getDay());return s.mode==='plan'?!!p.b:s.mode==='days'?mine:(!!p.b||mine)}
+function isBehold(d){const p=planFor(d);if(!p)return false;const s=S.settings;return !!p.b||(s.mode==='both'&&s.weekdays.includes(d.getDay()))}
 function theme(){const t=S.settings.theme,dark=t==='dark'||(t==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=dark?'dark':'light'}
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',theme);
-const warn=()=>saveOk?'':'<p class="note">This browser is not letting the app save. Check marks and journal entries will be lost when you close it.</p>';
 const footer='<p class="center gold" style="margin-top:26px">Behold your God. Cling to Christ!</p><p class="center"><a href="https://clingtochrist.com" target="_blank" rel="noopener">clingtochrist.com</a> &nbsp;\u00b7&nbsp; <a href="https://everydaytheology.substack.com" target="_blank" rel="noopener">Everyday Theology</a></p>';
 
 /* ---------- day screen ---------- */
 function dayView(key){
  const now=iso(new Date()),d=fromIso(key),p=planFor(d),done=S.done[key]||{};
- let h=warn()+'<div class="center"><h1>'+longDate(d)+'</h1><div class="sub">'+WEEK[d.getDay()]+', '+d.getFullYear()+(key===now?'':' \u00b7 <a href="#today">Back to today</a>')+'</div></div>';
+ let h='<div class="center"><h1>'+longDate(d)+'</h1><div class="sub">'+WEEK[d.getDay()]+', '+d.getFullYear()+(key===now?'':' \u00b7 <a href="#today">Back to today</a>')+'</div></div>';
  if(!p)return h+'<div class="card center">February 29 is a catch-up day. Pick any day you have not finished.<br><a href="#year">Open the year</a></div>'+footer;
  const behold=isBehold(d);
  if(behold)h+='<div class="card behold">'+MAG+'<div><b>Behold day</b><br>Slow down and read three times.</div></div>';
@@ -118,35 +164,42 @@ function wireDay(key){
  const b=$('#begin');if(b)b.onclick=()=>{
   const dr=S.draft;
   if(!(dr&&dr.date===key)){
-   if(dr&&dr.text.some(t=>t.trim())&&!confirm('You have unfinished reads from '+longDate(fromIso(dr.date))+'. Discard them and start these?'))return;
-   S.draft={date:key,t:'o',text:['','','']};save();
+   if(dr&&written(dr)&&!confirm('You have unfinished reads from '+longDate(fromIso(dr.date))+'. Discard them and start these?'))return;
+   S.draft={date:key,t:'o',text:{o:['','',''],n:['','','']}};save();
   }
   location.hash='read/1';
  };
 }
 
 /* ---------- three reads ---------- */
+const written=dr=>['o','n'].some(t=>dr.text[t].some(x=>x.trim()));
 function readView(n){
  const dr=S.draft;if(!dr){location.replace('#today');return''}
  const p=planFor(fromIso(dr.date)),r=READS[n-1],list=p[dr.t];
- let h=warn()+'<div class="center"><div class="sub">'+n+' of 3 \u00b7 '+longDate(fromIso(dr.date))+'</div><h1>'+r.head+'</h1></div>';
+ let h='<div class="center"><div class="sub">'+n+' of 3 \u00b7 '+longDate(fromIso(dr.date))+'</div><h1>'+r.head+'</h1></div>';
  if(n===1&&p.n.length)h+='<div class="card">'+[['o','Old Testament'],['n','New Testament']].map(([t,l])=>'<label class="opt"><input type="radio" name="t" value="'+t+'"'+(dr.t===t?' checked':'')+'> '+l+': '+esc(refText(p[t]))+'</label>').join('')+'</div>';
  h+='<p class="center"><a class="ref" id="passage" href="'+url(list)+'" target="_blank" rel="noopener">'+esc(refText(list))+'</a></p>';
  h+='<ul class="q">'+r.qs.map(q=>'<li>'+q+'</li>').join('')+'</ul><p class="note">'+r.tip+'</p>';
- h+='<textarea id="text" placeholder="Writing is optional">'+esc(dr.text[n-1])+'</textarea>';
+ if(n===1&&p.n.length)h+='<p class="sub center">What you write is kept separately for each testament.</p>';
+ h+='<textarea id="text" placeholder="Writing is optional">'+esc(dr.text[dr.t][n-1])+'</textarea>';
  h+='<div class="row" style="margin-top:12px"><button id="back">Back</button><button class="primary" id="next">'+(n<3?'Next':'Finish')+'</button></div>';
  return h;
 }
 function wireRead(n){
  const dr=S.draft;if(!dr)return;
- $('#text').oninput=e=>{dr.text[n-1]=e.target.value;save()};
+ $('#text').oninput=e=>{dr.text[dr.t][n-1]=e.target.value;save()};
  document.querySelectorAll('input[name=t]').forEach(x=>x.onchange=()=>{dr.t=x.value;save();render()});
  $('#back').onclick=()=>{location.hash=n>1?'read/'+(n-1):'day/'+dr.date};
  $('#next').onclick=()=>{
   if(n<3){location.hash='read/'+(n+1);return}
-  let id=null;
-  if(dr.text.some(t=>t.trim())){id=Date.now().toString(36)+Math.random().toString(36).slice(2,6);S.journal.push({id,date:dr.date,ref:refText(planFor(fromIso(dr.date))[dr.t]),text:dr.text,at:Date.now()})}
-  const date=dr.date;S.draft=null;save();
+  const made=[];
+  for(const t of ['o','n']){
+   if(!dr.text[t].some(x=>x.trim()))continue;
+   const e={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),date:dr.date,ref:refText(planFor(fromIso(dr.date))[t]),text:dr.text[t],at:Date.now()};
+   S.journal.push(e);made.push(e.id);
+  }
+  const date=dr.date,id=made.length>1?null:made[0];S.draft=null;save();
+  if(made.length>1){location.replace('#journal');return}
   location.replace(id?'#entry/'+id:'#day/'+date);
  };
 }
@@ -155,23 +208,25 @@ function wireRead(n){
 const entryDate=e=>longDate(fromIso(e.date))+', '+e.date.slice(0,4);
 function journalView(){
  const list=[...S.journal].sort((a,b)=>b.date.localeCompare(a.date)||b.at-a.at);
- return warn()+'<h1>Journal</h1><p class="sub">Stored only on this device.</p>'+(list.length?list.map(e=>'<a href="#entry/'+esc(e.id)+'" style="text-decoration:none;color:inherit"><div class="card"><div class="gold">'+esc(entryDate(e))+'</div><b>'+esc(e.ref)+'</b><div>'+esc((e.text[0]||'').slice(0,140))+'</div></div></a>').join(''):'<div class="card">Nothing here yet. What you write during the three reads is kept here.</div>');
+ return '<h1>Journal</h1><p class="sub">Stored only on this device.</p>'+(list.length?list.map(e=>'<a href="#entry/'+esc(e.id)+'" style="text-decoration:none;color:inherit"><div class="card"><div class="gold">'+esc(entryDate(e))+'</div><b>'+esc(e.ref)+'</b><div>'+esc((e.text[0]||'').slice(0,140))+'</div></div></a>').join(''):'<div class="card">Nothing here yet. What you write during the three reads is kept here.</div>');
 }
 const entryText=e=>e.ref+' ('+entryDate(e)+')\n\n'+READS.map((r,i)=>e.text[i].trim()?r.name+':\n'+e.text[i].trim():'').filter(Boolean).join('\n\n');
-function entryView(id,edit){
+function entryView(id){
  const e=S.journal.find(x=>x.id===id);if(!e){location.replace('#journal');return''}
- let h=warn()+'<div class="gold">'+esc(entryDate(e))+'</div><h1>'+esc(e.ref)+'</h1>';
- READS.forEach((r,i)=>{h+='<h2>'+r.name+'</h2>'+(edit?'<textarea data-i="'+i+'">'+esc(e.text[i])+'</textarea>':'<div class="card pre">'+(esc(e.text[i])||'<span class="sub">Nothing written</span>')+'</div>')});
+ const buf=S.edits[id],edit=!!buf;
+ let h='<div class="gold">'+esc(entryDate(e))+'</div><h1>'+esc(e.ref)+'</h1>';
+ READS.forEach((r,i)=>{h+='<h2>'+r.name+'</h2>'+(edit?'<textarea data-i="'+i+'">'+esc(buf[i])+'</textarea>':'<div class="card pre">'+(esc(e.text[i])||'<span class="sub">Nothing written</span>')+'</div>')});
  h+=edit?'<button class="primary wide" id="saveedit">Save changes</button><button class="quiet" id="cancel">Cancel</button>':'<div class="row" style="margin-top:14px"><button id="edit">Edit</button><button id="share">Share</button><button id="del">Delete</button></div><p id="msg" class="sub center"></p><button class="quiet" id="tojournal">All entries</button>';
  return h;
 }
 function wireEntry(id){
  const e=S.journal.find(x=>x.id===id);if(!e)return;
  const on=(s,f)=>{const el=$(s);if(el)el.onclick=f};
- on('#edit',()=>{$('#main').innerHTML=entryView(id,true);wireEntry(id)});
- on('#cancel',render);
- on('#saveedit',()=>{document.querySelectorAll('textarea[data-i]').forEach(t=>e.text[+t.dataset.i]=t.value);save();render()});
- on('#del',()=>{if(confirm('Delete this entry? This cannot be undone.')){S.journal=S.journal.filter(x=>x.id!==id);save();location.replace('#journal')}});
+ on('#edit',()=>{S.edits[id]=three(e.text);save();render()});
+ document.querySelectorAll('textarea[data-i]').forEach(t=>t.oninput=()=>{S.edits[id][+t.dataset.i]=t.value;save()});
+ on('#cancel',()=>{delete S.edits[id];save();render()});
+ on('#saveedit',()=>{const text=three(S.edits[id]);if(text.join('\u0000')!==three(e.text).join('\u0000')){e.text=text;e.edited=Date.now()}delete S.edits[id];save();render()});
+ on('#del',()=>{if(confirm('Delete this entry? This cannot be undone.')){S.journal=S.journal.filter(x=>x.id!==id);delete S.edits[id];save();location.replace('#journal')}});
  on('#tojournal',()=>{location.hash='journal'});
  on('#share',async()=>{const text=entryText(e),msg=$('#msg');
   if(navigator.share){try{await navigator.share({text});return}catch(err){if(err.name==='AbortError')return}}
@@ -183,7 +238,7 @@ function wireEntry(id){
 let yr=new Date().getFullYear(),mo=new Date().getMonth();
 function yearView(){
  const now=iso(new Date());
- let h=warn()+'<div class="row"><button id="prev" aria-label="Previous month">\u2039</button><h1 style="margin:0">'+MONTHS[mo]+' '+yr+'</h1><button id="next" aria-label="Next month">\u203a</button></div><select id="jump" aria-label="Month" style="margin:12px 0">'+MONTHS.map((m,i)=>'<option value="'+i+'"'+(i===mo?' selected':'')+'>'+m+'</option>').join('')+'</select>';
+ let h='<div class="row"><button id="prev" aria-label="Previous month">\u2039</button><h1 style="margin:0">'+MONTHS[mo]+' '+yr+'</h1><button id="next" aria-label="Next month">\u203a</button></div><select id="jump" aria-label="Month" style="margin:12px 0">'+MONTHS.map((m,i)=>'<option value="'+i+'"'+(i===mo?' selected':'')+'>'+m+'</option>').join('')+'</select>';
  const n=new Date(yr,mo+1,0).getDate();
  for(let day=1;day<=n;day++){
   const d=new Date(yr,mo,day),key=iso(d),p=planFor(d),x=S.done[key]||{};
@@ -202,8 +257,8 @@ function wireYear(){
 /* ---------- settings ---------- */
 function settingsView(){
  const s=S.settings,sel=(id,opts,v)=>'<select id="'+id+'">'+opts.map(([a,b])=>'<option value="'+a+'"'+(a===v?' selected':'')+'>'+b+'</option>').join('')+'</select>';
- let h=warn()+'<h1>Settings</h1><h2>Bible version</h2>'+sel('version',VERSIONS.map(v=>[v,v]),s.version)+'<p class="sub">Passages open on BibleGateway.</p>';
- h+='<h2>Behold days</h2>'+sel('mode',[['plan','As marked in the plan'],['days','My own weekdays'],['both','Both']],s.mode);
+ let h='<h1>Settings</h1><h2>Bible version</h2>'+sel('version',VERSIONS.map(v=>[v,v]),s.version)+'<p class="sub">Passages open on BibleGateway.</p>';
+ h+='<h2>Behold days</h2>'+sel('mode',[['plan','As marked in the plan'],['both','Plan plus my weekdays']],s.mode);
  if(s.mode!=='plan')h+='<div class="days7" style="margin-top:10px">'+WEEK.map((w,i)=>'<button data-w="'+i+'" class="'+(s.weekdays.includes(i)?'on':'')+'" aria-pressed="'+s.weekdays.includes(i)+'">'+w.slice(0,3)+'</button>').join('')+'</div>';
  h+='<h2>Daily reminder</h2><div class="card sub">Coming with the Android app. A web file cannot send reminders.</div>';
  h+='<h2>Appearance</h2>'+sel('theme',[['auto','Follow device'],['light','Light'],['dark','Dark']],s.theme);
@@ -212,14 +267,23 @@ function settingsView(){
  return h;
 }
 function merge(x){
- if(!x||x.app!=='beholding-plan'||!Array.isArray(x.journal))throw 0;
- let added=0;const have=new Set(S.journal.map(e=>e.id));
+ if(!x||x.app!=='beholding-plan'||!Array.isArray(x.journal))throw new Error('not a backup');
+ const have=new Map(S.journal.map(e=>[e.id,e])),newer=new Map();
+ let added=0;
  for(const e of x.journal){
-  if(!e||!/^[a-z0-9]+$/i.test(e.id)||!/^\d{4}-\d\d-\d\d$/.test(e.date)||!Array.isArray(e.text)||have.has(e.id))continue;
-  S.journal.push({id:e.id,date:e.date,ref:String(e.ref),text:[0,1,2].map(i=>String(e.text[i]||'')),at:+e.at||0});have.add(e.id);added++;
+  if(!e||!/^[a-z0-9]+$/i.test(e.id)||!/^\d{4}-\d\d-\d\d$/.test(e.date)||!Array.isArray(e.text))continue;
+  const c={id:String(e.id),date:e.date,ref:String(e.ref),text:three(e.text),at:+e.at||0};
+  if(+e.edited)c.edited=+e.edited;
+  const mine=have.get(c.id);
+  if(!mine){S.journal.push(c);have.set(c.id,c);added++}
+  else if((c.edited||0)>(mine.edited||0)&&c.text.join('\u0000')!==mine.text.join('\u0000'))newer.set(c.id,c);
+ }
+ let updated=0;
+ if(newer.size&&confirm(newer.size+' journal '+(newer.size===1?'entry':'entries')+' in this backup '+(newer.size===1?'was':'were')+' edited more recently than on this device. Replace with the newer text?')){
+  for(const [id,c] of newer){Object.assign(have.get(id),c);delete S.edits[id];updated++}
  }
  for(const [k,v] of Object.entries(x.done||{})){if(!/^\d{4}-\d\d-\d\d$/.test(k)||!v)continue;const t=S.done[k]||(S.done[k]={});if(v.o)t.o=1;if(v.n)t.n=1;if(!t.o&&!t.n)delete S.done[k]}
- save();return added;
+ save();return {added,updated};
 }
 function wireSettings(){
  const s=S.settings;
@@ -227,7 +291,7 @@ function wireSettings(){
  document.querySelectorAll('button[data-w]').forEach(b=>b.onclick=()=>{const i=+b.dataset.w;s.weekdays=s.weekdays.includes(i)?s.weekdays.filter(x=>x!==i):[...s.weekdays,i];save();render()});
  $('#export').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({app:'beholding-plan',journal:S.journal,done:S.done},null,1)],{type:'application/json'}));a.download='beholding-backup-'+iso(new Date())+'.json';document.body.appendChild(a);a.click();a.remove();$('#msg').textContent='Backup file created. Check your downloads.'};
  $('#import').onclick=()=>$('#file').click();
- $('#file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const n=merge(JSON.parse(await f.text()));$('#msg').textContent='Imported '+n+' new journal '+(n===1?'entry':'entries')+' and the check marks.'}catch(err){$('#msg').textContent='That file is not a Beholding Plan backup.'}e.target.value=''};
+ $('#file').onchange=async e=>{const input=e.target,f=input.files[0];if(!f)return;let msg;try{const r=merge(JSON.parse(await f.text()));msg=saveOk?'Imported '+r.added+' new and '+r.updated+' updated journal entries, plus check marks.':'The backup was read but could not be saved on this device.'}catch(err){msg='That file is not a Beholding Plan backup.'}const el=$('#msg');if(el)el.textContent=msg;input.value=''};
 }
 
 /* ---------- text screens ---------- */
@@ -244,7 +308,7 @@ let shown='';
 function render(){
  const [page,arg]=(location.hash.slice(1)||'today').split('/');
  shown=iso(new Date());let tab='today',html,wire;
- if(page==='day'&&/^\d{4}-\d\d-\d\d$/.test(arg)){html=dayView(arg);wire=()=>wireDay(arg)}
+ if(page==='day'&&/^\d{4}-\d\d-\d\d$/.test(arg)&&iso(fromIso(arg))===arg){html=dayView(arg);wire=()=>wireDay(arg)}
  else if(page==='read'&&/^[123]$/.test(arg)){html=readView(+arg);wire=()=>wireRead(+arg)}
  else if(page==='journal'){tab='journal';html=journalView()}
  else if(page==='entry'){tab='journal';html=entryView(arg);wire=()=>wireEntry(arg)}
@@ -258,8 +322,16 @@ function render(){
 }
 let last='';
 addEventListener('hashchange',()=>{render();if(location.hash!==last)scrollTo(0,0);last=location.hash});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&shown!==iso(new Date())&&['','#today'].includes(location.hash))render()});
-theme();render();
+function wake(){
+ if(document.hidden)return;
+ let redraw=refresh();
+ if(shown!==iso(new Date())){const d=new Date();yr=d.getFullYear();mo=d.getMonth();if(['','#today','#year'].includes(location.hash))redraw=true}
+ if(redraw){theme();render()}
+}
+document.addEventListener('visibilitychange',wake);
+addEventListener('pageshow',wake);
+addEventListener('storage',e=>{if(e.key===KEY&&refresh()){theme();render()}});
+load();theme();render();
 </script>
 </body>
 </html>
